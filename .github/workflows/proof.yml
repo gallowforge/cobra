@@ -154,12 +154,12 @@ jobs:
         cache: false
     - name: build the program against four versions of cobra
       run: |
-        go version
+        go version | tee go-version.txt
         git worktree add -q ../base "$BASE"
         git worktree add -q ../fix "$FIX"
         mkdir -p ../builds
         for b in v1.8.1 v1.10.2 main fix; do
-          for p in prog prog-nosigpipe; do
+          for p in prog prog-nosigpipe prog-customhelp; do
             d=../builds/$b/src-$p
             mkdir -p $d && cp .proof/$p/main.go $d/
             ( cd $d
@@ -173,7 +173,7 @@ jobs:
               go build -o ../$p . && echo "built $b/$p: $(go list -m -f '{{.Path}} {{.Version}} {{if .Replace}}=> {{.Replace.Path}}{{end}}' github.com/spf13/cobra)" )
           done
         done 2>&1 | tee builds.txt
-        ls -l ../builds/*/prog ../builds/*/prog-nosigpipe
+        ls -l ../builds/*/prog ../builds/*/prog-nosigpipe ../builds/*/prog-customhelp
     - name: a real filesystem with no space left
       run: |
         sudo mkdir -p /mnt/small
@@ -196,12 +196,71 @@ jobs:
         [ "$(get fix 'control: --help > file')" = 0 ]
         [ "$(get fix '--help > file on a full filesystem')" = 1 ]
         [ "$(get main '--help > file on a full filesystem')" = 0 ]
+        [ "$(get main 'own help function: --help > /dev/full')" = 0 ]
+        [ "$(get fix 'own help function: --help > /dev/full')" = 0 ]
     - uses: actions/upload-artifact@v4
       if: always()
       with:
         name: e2e
         path: |
+          go-version.txt
           builds.txt
           fullfs.txt
           run1.tsv
           run2.tsv
+
+  downstream:
+    name: real tools and their tests, main against fix
+    needs: e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - uses: actions/setup-go@v6
+      with:
+        go-version: stable
+        cache: false
+    - name: build and test every project with cobra main and with the fix
+      run: |
+        go version | tee go-version.txt
+        git worktree add -q ../base "$BASE"
+        git worktree add -q ../fix "$FIX"
+        bash .proof/downstream.sh "$(cd ../base && pwd)" "$(cd ../fix && pwd)" "$RUNNER_TEMP/ds" "$GITHUB_WORKSPACE/ds-out"
+        mv go-version.txt ds-out/
+        column -t -s "$(printf '\t')" ds-out/tools.tsv | cut -c1-250
+        column -t -s "$(printf '\t')" ds-out/tests.tsv
+        cat ds-out/tests-compare.txt
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: downstream
+        path: ds-out/
+
+  macos:
+    name: macOS (may not start)
+    needs: windows
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - run: git checkout -q "$FIX" && git log -1 --format='%H %s'
+    - uses: actions/setup-go@v6
+      with:
+        go-version: 1.24.x
+        cache: false
+    - run: |
+        set +e
+        go version
+        go test -v -count=1 ./... > macos-test.log 2>&1; ec=$?
+        tail -n 4 macos-test.log
+        grep -c '^--- PASS' macos-test.log
+        exit $ec
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: macos
+        path: macos-test.log
