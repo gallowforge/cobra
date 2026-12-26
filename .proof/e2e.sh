@@ -9,7 +9,7 @@ T="$(mktemp -d)"; export T
 
 one() { # build, case name, command
   local b="$1" name="$2" cmd="$3" ec
-  PROG="$builds/$b/prog" NOSIG="$builds/$b/prog-nosigpipe" CUSTOM="$builds/$b/prog-customhelp" bash -c "$cmd" 2> "$T/err"; ec=$?
+  PROG="$builds/$b/prog" NOSIG="$builds/$b/prog-nosigpipe" CUSTOM="$builds/$b/prog-customhelp" SILENCE="$builds/$b/prog-silence" bash -c "$cmd" 2> "$T/err"; ec=$?
   printf '%s\t%s\t%s\t%s\t%s\n' "$b" "$name" "$ec" "$(wc -c < "$T/err" | tr -d ' ')" "$(tr '\n' '\001' < "$T/err" | sed 's/\x01$//; s/\x01/ ;; /g')" >> "$out"
 }
 
@@ -29,4 +29,8 @@ for b in v1.8.1 v1.10.2 main fix; do
   one "$b" "--help into a closed pipe, SIGPIPE ignored" '( sleep 0.5; "$NOSIG" --help ) | true; exit ${PIPESTATUS[0]}'
   one "$b" "own help function: control: --help > file" '"$CUSTOM" --help > "$T/out"; ec=$?; echo "file has $(wc -c < "$T/out") bytes" >&2; exit $ec'
   one "$b" "own help function: --help > /dev/full" '"$CUSTOM" --help > /dev/full'
+  one "$b" "prints the error itself (SilenceErrors): --help > /dev/full" '"$SILENCE" --help > /dev/full'
+  one "$b" "help nosuch > /dev/full"           '"$PROG" help nosuch > /dev/full'
+  one "$b" "help nosuch 2> /dev/full"          '"$PROG" help nosuch 2> /dev/full'
+  one "$b" "help nosuch > /dev/null 2> /dev/full, stderr bytes not seen" '"$PROG" help nosuch > /dev/null 2> /dev/full'
 done

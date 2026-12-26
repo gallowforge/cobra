@@ -68,6 +68,15 @@ jobs:
         tail -n 5 "$GITHUB_WORKSPACE/out/fix-make-richtest.log"
         echo "make richtest exit $ec" | tee "$GITHUB_WORKSPACE/out/fix-make-richtest.exit"
         exit $ec
+    - name: race detector, on the fix (newest Go of the matrix only)
+      if: matrix.go == 24
+      run: |
+        set +e
+        cd ../fix
+        go test -race -count=1 ./... > "$GITHUB_WORKSPACE/out/fix-race.log" 2>&1; ec=$?
+        cat "$GITHUB_WORKSPACE/out/fix-race.log"
+        echo "go test -race exit $ec" | tee "$GITHUB_WORKSPACE/out/fix-race.exit"
+        exit $ec
     - uses: actions/upload-artifact@v4
       if: always()
       with:
@@ -159,7 +168,7 @@ jobs:
         git worktree add -q ../fix "$FIX"
         mkdir -p ../builds
         for b in v1.8.1 v1.10.2 main fix; do
-          for p in prog prog-nosigpipe prog-customhelp; do
+          for p in prog prog-nosigpipe prog-customhelp prog-silence; do
             d=../builds/$b/src-$p
             mkdir -p $d && cp .proof/$p/main.go $d/
             ( cd $d
