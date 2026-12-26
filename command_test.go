@@ -17,6 +17,7 @@ package cobra
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -2951,4 +2952,159 @@ func TestHelpFuncExecuted(t *testing.T) {
 	}
 
 	checkStringContains(t, output, helpText)
+}
+
+var errWriteFailed = errors.New("write failed")
+
+// failingWriter is a writer that cannot be written to, like a full disk.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) {
+	return 0, errWriteFailed
+}
+
+func TestHelpWriteError(t *testing.T) {
+	newRoot := func() *Command {
+		rootCmd := &Command{Use: "root", Long: "Long description", Run: emptyRun}
+		rootCmd.AddCommand(&Command{Use: "child", Short: "Short description", Run: emptyRun})
+		return rootCmd
+	}
+
+	testCases := []struct {
+		name  string
+		setup func(rootCmd *Command)
+		args  []string
+	}{
+		{name: "help flag", args: []string{"--help"}},
+		{name: "help shorthand flag", args: []string{"-h"}},
+		{name: "help flag on child", args: []string{"child", "--help"}},
+		{
+			name:  "command that is not runnable",
+			setup: func(rootCmd *Command) { rootCmd.Run = nil },
+			args:  []string{},
+		},
+		{
+			name:  "help template",
+			setup: func(rootCmd *Command) { rootCmd.SetHelpTemplate("WORKS {{.UseLine}}") },
+			args:  []string{"--help"},
+		},
+		{
+			name: "help func that calls the default help func",
+			setup: func(rootCmd *Command) {
+				helpFunc := rootCmd.HelpFunc()
+				rootCmd.SetHelpFunc(func(cmd *Command, args []string) {
+					helpFunc(cmd, args)
+				})
+			},
+			args: []string{"--help"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rootCmd := newRoot()
+			if tc.setup != nil {
+				tc.setup(rootCmd)
+			}
+			errBuf := new(bytes.Buffer)
+			rootCmd.SetOut(failingWriter{})
+			rootCmd.SetErr(errBuf)
+			rootCmd.SetArgs(tc.args)
+
+			err := rootCmd.Execute()
+			if !errors.Is(err, errWriteFailed) {
+				t.Errorf("Expected error %q, got %v", errWriteFailed, err)
+			}
+			checkStringContains(t, errBuf.String(), errWriteFailed.Error())
+
+			// The error must not stick to the command.
+			output, err := executeCommand(rootCmd, tc.args...)
+			if err != nil {
+				t.Errorf("Unexpected error: %v", err)
+			}
+			if output == "" {
+				t.Errorf("Expected help output")
+			}
+		})
+	}
+}
+
+func TestHelpReturnsWriteError(t *testing.T) {
+	rootCmd := &Command{Use: "root", Long: "Long description", Run: emptyRun}
+	rootCmd.SetOut(failingWriter{})
+	rootCmd.SetErr(new(bytes.Buffer))
+
+	if err := rootCmd.Help(); !errors.Is(err, errWriteFailed) {
+		t.Errorf("Expected error %q, got %v", errWriteFailed, err)
+	}
+
+	rootCmd.SetOut(new(bytes.Buffer))
+	if err := rootCmd.Help(); err != nil {
+		t.Errorf("Unexpected error: %v", err)
+	}
+}
+
+// A function set with SetHelpFunc has no way to report an error,
+// so Execute keeps returning nil for it.
+func TestHelpFuncWriteErrorNotReturned(t *testing.T) {
+	rootCmd := &Command{Use: "root", Run: emptyRun}
+	rootCmd.SetHelpFunc(func(cmd *Command, args []string) {
+		_, _ = cmd.OutOrStdout().Write([]byte("custom help"))
+	})
+	rootCmd.SetOut(failingWriter{})
+	rootCmd.SetErr(new(bytes.Buffer))
+	rootCmd.SetArgs([]string{"--help"})
+
+	if err := rootCmd.Execute(); err != nil {
+		t.Errorf("Unexpected error: %v", err)
+	}
+	if err := rootCmd.Help(); err != nil {
+		t.Errorf("Unexpected error: %v", err)
+	}
+}
+
+func TestUsageWriteError(t *testing.T) {
+	rootCmd := &Command{Use: "root", Run: emptyRun}
+	rootCmd.AddCommand(&Command{Use: "child", Short: "Short description", Run: emptyRun})
+	rootCmd.SetOut(failingWriter{})
+	rootCmd.SetErr(new(bytes.Buffer))
+
+	if err := rootCmd.Usage(); !errors.Is(err, errWriteFailed) {
+		t.Errorf("Expected error %q, got %v", errWriteFailed, err)
+	}
+
+	// The usage template has always returned the error.
+	rootCmd.SetUsageTemplate(rootCmd.UsageTemplate())
+	if err := rootCmd.Usage(); !errors.Is(err, errWriteFailed) {
+		t.Errorf("Expected error %q, got %v", errWriteFailed, err)
+	}
+}
+
+func TestUsageWriteErrorReturnedByExecute(t *testing.T) {
+	rootCmd := &Command{
+		Use:           "root",
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *Command, args []string) error {
+			return cmd.Usage()
+		},
+	}
+	rootCmd.SetOut(failingWriter{})
+	rootCmd.SetErr(new(bytes.Buffer))
+	rootCmd.SetArgs([]string{})
+
+	if err := rootCmd.Execute(); !errors.Is(err, errWriteFailed) {
+		t.Errorf("Expected error %q, got %v", errWriteFailed, err)
+	}
+}
+
+func TestVersionFlagWriteError(t *testing.T) {
+	rootCmd := &Command{Use: "root", Version: "1.0.0", Run: emptyRun}
+	rootCmd.SetOut(failingWriter{})
+	rootCmd.SetErr(new(bytes.Buffer))
+	rootCmd.SetArgs([]string{"--version"})
+
+	if err := rootCmd.Execute(); !errors.Is(err, errWriteFailed) {
+		t.Errorf("Expected error %q, got %v", errWriteFailed, err)
+	}
 }

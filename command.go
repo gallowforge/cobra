@@ -179,6 +179,10 @@ type Command struct {
 	helpTemplate *tmplFunc
 	// helpFunc is help func defined by user.
 	helpFunc func(*Command, []string)
+	// helpErr is the error of the default help function the last time it
+	// ran for this command. A help function has no return value, so this
+	// is how Help reports it.
+	helpErr error
 	// helpCommand is command with usage 'help'. If it's not defined by user,
 	// cobra uses default help command.
 	helpCommand *Command
@@ -497,6 +501,7 @@ func (c *Command) HelpFunc() func(*Command, []string) {
 		if err != nil {
 			c.PrintErrln(err)
 		}
+		c.helpErr = err
 	}
 }
 
@@ -517,9 +522,16 @@ func (c *Command) getHelpTemplateFunc() func(w io.Writer, data interface{}) erro
 // Help puts out the help for the command.
 // Used when a user calls help [command].
 // Can be defined by user by overriding HelpFunc.
+// It returns the error of the default help function, for example when the
+// help cannot be written. A function set with SetHelpFunc cannot report one.
 func (c *Command) Help() error {
-	c.HelpFunc()(c, []string{})
-	return nil
+	return c.help([]string{})
+}
+
+func (c *Command) help(args []string) error {
+	c.helpErr = nil
+	c.HelpFunc()(c, args)
+	return c.helpErr
 }
 
 // UsageString returns usage string.
@@ -1150,8 +1162,7 @@ func (c *Command) ExecuteC() (cmd *Command, err error) {
 		// Always show help if requested, even if SilenceErrors is in
 		// effect
 		if errors.Is(err, flag.ErrHelp) {
-			cmd.HelpFunc()(cmd, args)
-			return cmd, nil
+			return cmd, cmd.help(args)
 		}
 
 		// If root command has SilenceErrors flagged,
@@ -1971,8 +1982,9 @@ Use "{{.CommandPath}} [command] --help" for more information about a command.{{e
 `
 
 // defaultUsageFunc is equivalent to executing defaultUsageTemplate. The two should be changed in sync.
-func defaultUsageFunc(w io.Writer, in interface{}) error {
+func defaultUsageFunc(out io.Writer, in interface{}) error {
 	c := in.(*Command)
+	w := new(bytes.Buffer)
 	fmt.Fprint(w, "Usage:")
 	if c.Runnable() {
 		fmt.Fprintf(w, "\n  %s", c.UseLine())
@@ -2036,7 +2048,8 @@ func defaultUsageFunc(w io.Writer, in interface{}) error {
 		fmt.Fprintf(w, "\n\nUse \"%s [command] --help\" for more information about a command.", c.CommandPath())
 	}
 	fmt.Fprintln(w)
-	return nil
+	_, err := out.Write(w.Bytes())
+	return err
 }
 
 const defaultHelpTemplate = `{{with (or .Long .Short)}}{{. | trimTrailingWhitespaces}}
@@ -2052,11 +2065,14 @@ func defaultHelpFunc(w io.Writer, in interface{}) error {
 	}
 	usage = trimRightSpace(usage)
 	if usage != "" {
-		fmt.Fprintln(w, usage)
-		fmt.Fprintln(w)
+		if _, err := fmt.Fprintf(w, "%s\n\n", usage); err != nil {
+			return err
+		}
 	}
 	if c.Runnable() || c.HasSubCommands() {
-		fmt.Fprint(w, c.UsageString())
+		if _, err := fmt.Fprint(w, c.UsageString()); err != nil {
+			return err
+		}
 	}
 	return nil
 }
