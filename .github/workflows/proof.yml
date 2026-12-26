@@ -1,0 +1,207 @@
+name: proof
+
+# Not part of the pull request. Runs the tests of spf13/cobra on three trees:
+#   base        spf13/cobra main
+#   tests-only  main plus the new tests
+#   fix         the fix branch
+# and one end-to-end run of a small program built against four versions.
+
+on:
+  push:
+    branches: [proof-help-write-error]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GO111MODULE: on
+  BASE: 7e347144575b042e329f09a3d14110197f6d293a
+  FIX: c1195338672387081574ce1e0e6f765c6d1a1502
+
+jobs:
+
+  unit:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        go: [17, 18, 19, 20, 21, 22, 23, 24]
+    name: 'ubuntu | 1.${{ matrix.go }}.x'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - uses: actions/setup-go@v6
+      with:
+        go-version: 1.${{ matrix.go }}.x
+        cache: false
+    - name: three trees
+      run: |
+        git worktree add -q ../base "$BASE"
+        git worktree add -q ../tests-only "$BASE"
+        git -C ../tests-only checkout -q "$FIX" -- command_test.go
+        git worktree add -q ../fix "$FIX"
+        git -C ../tests-only status --short
+        git -C ../fix log -1 --format='fix: %H %s'
+        git -C ../base log -1 --format='base: %H %s'
+    - name: go test -v ./... on each tree
+      run: |
+        set +e
+        mkdir -p out
+        go version | tee out/go-version.txt
+        for t in base tests-only fix; do
+          ( cd ../$t && go test -v -count=1 ./... > "$GITHUB_WORKSPACE/out/$t.log" 2>&1; echo $? > "$GITHUB_WORKSPACE/out/$t.exit" )
+        done
+        bash .proof/unit-summary.sh out | tee out/summary.txt
+        exit ${PIPESTATUS[0]}
+    - name: the project's own test step, on the fix
+      run: |
+        set +e
+        cd ../fix
+        export GOBIN=$HOME/go/bin
+        go install github.com/kyoh86/richgo@latest
+        go install github.com/mitchellh/gox@latest
+        PATH=$HOME/go/bin/:$PATH make richtest > "$GITHUB_WORKSPACE/out/fix-make-richtest.log" 2>&1; ec=$?
+        tail -n 5 "$GITHUB_WORKSPACE/out/fix-make-richtest.log"
+        echo "make richtest exit $ec" | tee "$GITHUB_WORKSPACE/out/fix-make-richtest.exit"
+        exit $ec
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: unit-go1.${{ matrix.go }}
+        path: out/
+
+  lint:
+    name: lint and license headers
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: put the fix tree in the workspace
+      run: |
+        git checkout -q "$FIX"
+        git log -1 --format='%H %s'
+    - uses: actions/setup-go@v6
+      with:
+        go-version: '^1.22'
+        check-latest: true
+        cache: false
+    - name: gofmt
+      run: test -z "$(gofmt -l .)"
+    - name: license headers (the project's own command)
+      run: >-
+        docker run
+        -v $(pwd):/wrk -w /wrk
+        ghcr.io/google/addlicense
+        -c 'The Cobra Authors'
+        -y '2013-2023'
+        -l apache
+        -ignore '.github/**'
+        -check
+        .
+    - uses: golangci/golangci-lint-action@v8.0.0
+      with:
+        version: latest
+        args: --verbose
+
+  windows:
+    name: MINGW64
+    defaults:
+      run:
+        shell: msys2 {0}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+    - shell: bash
+      run: git config --global core.autocrlf input
+    - uses: msys2/setup-msys2@v2
+      with:
+        msystem: MINGW64
+        update: true
+        install: >
+          git
+          make
+          unzip
+          mingw-w64-x86_64-go
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - shell: bash
+      run: git checkout -q "$FIX" && git log -1 --format='%H %s'
+    - run: |
+        export GOBIN=$HOME/go/bin
+        go version
+        go install github.com/kyoh86/richgo@latest
+        go install github.com/mitchellh/gox@latest
+    - run: RICHGO_FORCE_COLOR=1 PATH=$HOME/go/bin:$PATH make richtest
+
+  e2e:
+    name: end to end
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - uses: actions/setup-go@v6
+      with:
+        go-version: stable
+        cache: false
+    - name: build the program against four versions of cobra
+      run: |
+        go version
+        git worktree add -q ../base "$BASE"
+        git worktree add -q ../fix "$FIX"
+        mkdir -p ../builds
+        for b in v1.8.1 v1.10.2 main fix; do
+          for p in prog prog-nosigpipe; do
+            d=../builds/$b/src-$p
+            mkdir -p $d && cp .proof/$p/main.go $d/
+            ( cd $d
+              go mod init example.com/$p >/dev/null 2>&1
+              case $b in
+                main) go mod edit -require github.com/spf13/cobra@v1.10.2 -replace github.com/spf13/cobra=$GITHUB_WORKSPACE/../base ;;
+                fix)  go mod edit -require github.com/spf13/cobra@v1.10.2 -replace github.com/spf13/cobra=$GITHUB_WORKSPACE/../fix ;;
+                *)    go mod edit -require github.com/spf13/cobra@$b ;;
+              esac
+              go mod tidy >/dev/null 2>&1
+              go build -o ../$p . && echo "built $b/$p: $(go list -m -f '{{.Path}} {{.Version}} {{if .Replace}}=> {{.Replace.Path}}{{end}}' github.com/spf13/cobra)" )
+          done
+        done 2>&1 | tee builds.txt
+        ls -l ../builds/*/prog ../builds/*/prog-nosigpipe
+    - name: a real filesystem with no space left
+      run: |
+        sudo mkdir -p /mnt/small
+        sudo mount -t tmpfs -o size=64k,mode=1777 tmpfs /mnt/small
+        dd if=/dev/zero of=/mnt/small/fill bs=1k 2>/dev/null || true
+        df -k /mnt/small | tee fullfs.txt
+    - name: run every case twice
+      run: |
+        bash .proof/e2e.sh "$(cd ../builds && pwd)" run1.tsv
+        bash .proof/e2e.sh "$(cd ../builds && pwd)" run2.tsv
+        cat run1.tsv
+        echo "--- second run, differences (none expected):"
+        diff run1.tsv run2.tsv && echo none
+    - name: check the main claim
+      run: |
+        get() { awk -F'\t' -v b="$1" -v c="$2" '$1==b && $2==c {print $3}' run1.tsv; }
+        [ "$(get main '--help > /dev/full')" = 0 ]
+        [ "$(get v1.10.2 '--help > /dev/full')" = 0 ]
+        [ "$(get fix '--help > /dev/full')" = 1 ]
+        [ "$(get fix 'control: --help > file')" = 0 ]
+        [ "$(get fix '--help > file on a full filesystem')" = 1 ]
+        [ "$(get main '--help > file on a full filesystem')" = 0 ]
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: e2e
+        path: |
+          builds.txt
+          fullfs.txt
+          run1.tsv
+          run2.tsv
