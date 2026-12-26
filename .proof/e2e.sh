@@ -13,7 +13,7 @@ one() { # build, case name, command
   printf '%s\t%s\t%s\t%s\t%s\n' "$b" "$name" "$ec" "$(wc -c < "$T/err" | tr -d ' ')" "$(tr '\n' '\001' < "$T/err" | sed 's/\x01$//; s/\x01/ ;; /g')" >> "$out"
 }
 
-for b in v1.8.1 v1.10.2 main fix; do
+for b in v1.8.1 v1.10.2 main fix alt; do
   one "$b" "control: --help > file"            '"$PROG" --help > "$T/out"; ec=$?; echo "file has $(wc -c < "$T/out") bytes" >&2; exit $ec'
   one "$b" "--help > /dev/full"                '"$PROG" --help > /dev/full'
   one "$b" "-h > /dev/full"                    '"$PROG" -h > /dev/full'
@@ -33,4 +33,5 @@ for b in v1.8.1 v1.10.2 main fix; do
   one "$b" "help nosuch > /dev/full"           '"$PROG" help nosuch > /dev/full'
   one "$b" "help nosuch 2> /dev/full"          '"$PROG" help nosuch 2> /dev/full'
   one "$b" "help nosuch > /dev/null 2> /dev/full, stderr bytes not seen" '"$PROG" help nosuch > /dev/null 2> /dev/full'
+  one "$b" "--help > file on a full ext4 filesystem" '"$PROG" --help > /mnt/ext4/out; ec=$?; sync; echo "file has $(wc -c < /mnt/ext4/out) bytes" >&2; exit $ec'
 done

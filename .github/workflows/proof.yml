@@ -44,7 +44,10 @@ jobs:
         git worktree add -q ../tests-only "$BASE"
         git -C ../tests-only checkout -q "$FIX" -- command_test.go
         git worktree add -q ../fix "$FIX"
+        git worktree add -q ../alt "$BASE"
+        git -C ../alt apply "$GITHUB_WORKSPACE/.proof/alt-no-field.patch"
         git -C ../tests-only status --short
+        git -C ../alt status --short
         git -C ../fix log -1 --format='fix: %H %s'
         git -C ../base log -1 --format='base: %H %s'
     - name: go test -v ./... on each tree
@@ -55,8 +58,12 @@ jobs:
         for t in base tests-only fix; do
           ( cd ../$t && go test -v -count=1 ./... > "$GITHUB_WORKSPACE/out/$t.log" 2>&1; echo $? > "$GITHUB_WORKSPACE/out/$t.exit" )
         done
+        ( cd ../alt && go test -v -count=1 ./... > "$GITHUB_WORKSPACE/out/alt.log" 2>&1; echo $? > "$GITHUB_WORKSPACE/out/alt.exit" )
         bash .proof/unit-summary.sh out | tee out/summary.txt
-        exit ${PIPESTATUS[0]}
+        ec=${PIPESTATUS[0]}
+        echo "alt (variant without a field): exit $(cat out/alt.exit), top-level tests passed $(grep -c '^--- PASS' out/alt.log), failed $(grep -c '^--- FAIL' out/alt.log)" | tee out/alt-summary.txt
+        [ "$(cat out/alt.exit)" = 0 ] || ec=1
+        exit $ec
     - name: the project's own test step, on the fix
       run: |
         set +e
@@ -166,8 +173,10 @@ jobs:
         go version | tee go-version.txt
         git worktree add -q ../base "$BASE"
         git worktree add -q ../fix "$FIX"
+        git worktree add -q ../alt "$BASE"
+        git -C ../alt apply "$GITHUB_WORKSPACE/.proof/alt-no-field.patch"
         mkdir -p ../builds
-        for b in v1.8.1 v1.10.2 main fix; do
+        for b in v1.8.1 v1.10.2 main fix alt; do
           for p in prog prog-nosigpipe prog-customhelp prog-silence; do
             d=../builds/$b/src-$p
             mkdir -p $d && cp .proof/$p/main.go $d/
@@ -176,6 +185,7 @@ jobs:
               case $b in
                 main) go mod edit -require github.com/spf13/cobra@v1.10.2 -replace github.com/spf13/cobra=$GITHUB_WORKSPACE/../base ;;
                 fix)  go mod edit -require github.com/spf13/cobra@v1.10.2 -replace github.com/spf13/cobra=$GITHUB_WORKSPACE/../fix ;;
+                alt)  go mod edit -require github.com/spf13/cobra@v1.10.2 -replace github.com/spf13/cobra=$GITHUB_WORKSPACE/../alt ;;
                 *)    go mod edit -require github.com/spf13/cobra@$b ;;
               esac
               go mod tidy >/dev/null 2>&1
@@ -189,6 +199,16 @@ jobs:
         sudo mount -t tmpfs -o size=64k,mode=1777 tmpfs /mnt/small
         dd if=/dev/zero of=/mnt/small/fill bs=1k 2>/dev/null || true
         df -k /mnt/small | tee fullfs.txt
+        truncate -s 4M "$RUNNER_TEMP/ext4.img"
+        mkfs.ext4 -q -F "$RUNNER_TEMP/ext4.img"
+        sudo mkdir -p /mnt/ext4
+        sudo mount -o loop "$RUNNER_TEMP/ext4.img" /mnt/ext4
+        sudo chmod 1777 /mnt/ext4
+        : > /mnt/ext4/out
+        dd if=/dev/zero of=/mnt/ext4/fill bs=4k 2>/dev/null || true
+        sync
+        df -k /mnt/ext4 | tee -a fullfs.txt
+        mount | grep -E '/mnt/(small|ext4)' | tee -a fullfs.txt
     - name: run every case twice
       run: |
         bash .proof/e2e.sh "$(cd ../builds && pwd)" run1.tsv
@@ -246,30 +266,3 @@ jobs:
       with:
         name: downstream
         path: ds-out/
-
-  macos:
-    name: macOS (may not start)
-    needs: windows
-    runs-on: macos-latest
-    timeout-minutes: 15
-    steps:
-    - uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
-    - run: git checkout -q "$FIX" && git log -1 --format='%H %s'
-    - uses: actions/setup-go@v6
-      with:
-        go-version: 1.24.x
-        cache: false
-    - run: |
-        set +e
-        go version
-        go test -v -count=1 ./... > macos-test.log 2>&1; ec=$?
-        tail -n 4 macos-test.log
-        grep -c '^--- PASS' macos-test.log
-        exit $ec
-    - uses: actions/upload-artifact@v4
-      if: always()
-      with:
-        name: macos
-        path: macos-test.log
